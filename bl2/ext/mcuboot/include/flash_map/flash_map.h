@@ -22,6 +22,7 @@
  * https://github.com/mcu-tools/mcuboot
  * Git SHA of the original version: ac55554059147fff718015be9f4bd3108123f50a
  * Modifications are Copyright (c) 2018-2020 Arm Limited.
+ * SPDX-FileCopyrightText: Copyright The TrustedFirmware-M Contributors
  */
 
 #ifndef H_UTIL_FLASH_MAP_
@@ -153,6 +154,17 @@ int flash_area_write(const struct flash_area *area, uint32_t off,
                      const void *src, uint32_t len);
 
 int flash_area_erase(const struct flash_area *area, uint32_t off, uint32_t len);
+
+struct _ARM_DRIVER_FLASH;
+
+/*
+ * Erase from the device offset addr, at most len bytes rounded up to a whole
+ * sector, and set *erased_len to the length erased. Weak: the default erases
+ * one sector, and a platform whose flash erases a larger block faster than
+ * sector by sector overrides it. flash_area_erase() calls it for each step.
+ */
+int32_t flash_area_erase_block(const struct _ARM_DRIVER_FLASH *drv, uint32_t addr,
+                               uint32_t len, uint32_t *erased_len);
 
 /*
  * Alignment restriction for flash writes.
