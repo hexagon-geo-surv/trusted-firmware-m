@@ -44,10 +44,92 @@ typedef struct tfm_fwu_mcuboot_ctx_s {
 
     /* The size of the downloaded data in the FWU process. */
     size_t loaded_size;
+
+#ifdef FWU_ERASE_PROGRESSIVELY
+    /* The slot is erased from offset 0 up to this offset, and its trailer. */
+    uint32_t erased_size;
+#endif
 } tfm_fwu_mcuboot_ctx_t;
 
 static tfm_fwu_mcuboot_ctx_t mcuboot_ctx[FWU_COMPONENT_NUMBER];
 static fwu_image_info_data_t __attribute__((aligned(4))) boot_shared_data;
+
+#ifdef FWU_ERASE_PROGRESSIVELY
+#if BL2_TRAILER_SIZE == 0
+#error "FWU_ERASE_PROGRESSIVELY needs BL2_TRAILER_SIZE to know where the trailer starts"
+#endif
+
+/* Erase ahead of the writes by this much, so that flash with a fast block
+ * erase gets whole blocks.
+ */
+#define FWU_ERASE_STEP 0x10000
+
+static uint32_t trailer_off(const struct flash_area *fap)
+{
+    struct flash_sector sector;
+
+    (void)flash_area_get_sector(fap, fap->fa_size - BL2_TRAILER_SIZE, &sector);
+    return sector.fs_off;
+}
+
+static uint32_t erase_end(const struct flash_area *fap, uint32_t off)
+{
+    uint32_t end = ALIGN_UP(off, FWU_ERASE_STEP);
+    uint32_t trailer = trailer_off(fap);
+
+    return (end < trailer) ? end : trailer;
+}
+
+/* Erase what the bootloader reads of a staged image before it is written:
+ * the start of the slot, which holds the image header, and the trailer. The
+ * rest is erased as the image is written.
+ */
+static int erase_header_and_trailer(const struct flash_area *fap,
+                                    uint32_t *erased_size)
+{
+    uint32_t head = erase_end(fap, 1);
+    uint32_t trailer = trailer_off(fap);
+
+    if ((flash_area_erase(fap, 0, head) != 0) ||
+        (flash_area_erase(fap, trailer, fap->fa_size - trailer) != 0)) {
+        return -1;
+    }
+
+    *erased_size = head;
+    return 0;
+}
+
+/* Erase the part of the slot up to the end of a block about to be written. */
+static int erase_for_write(const struct flash_area *fap, uint32_t *erased_size,
+                           uint32_t write_end)
+{
+    uint32_t end;
+
+    if (write_end <= *erased_size) {
+        return 0;
+    }
+
+    end = erase_end(fap, write_end);
+    if ((end > *erased_size) &&
+        (flash_area_erase(fap, *erased_size, end - *erased_size) != 0)) {
+        return -1;
+    }
+
+    *erased_size = end;
+    return 0;
+}
+#endif /* FWU_ERASE_PROGRESSIVELY */
+
+static int erase_staging_slot(psa_fwu_component_t component)
+{
+    const struct flash_area *fap = mcuboot_ctx[component].fap;
+
+#ifdef FWU_ERASE_PROGRESSIVELY
+    return erase_header_and_trailer(fap, &mcuboot_ctx[component].erased_size);
+#else
+    return flash_area_erase(fap, 0, fap->fa_size);
+#endif
+}
 
 static psa_status_t get_active_image_version(psa_fwu_component_t component,
                                              struct image_version *image_ver)
@@ -120,12 +202,13 @@ psa_status_t fwu_bootloader_staging_area_init(psa_fwu_component_t component,
         return PSA_ERROR_STORAGE_FAILURE;
     }
 
-    if (flash_area_erase(fap, 0, fap->fa_size) != 0) {
+    mcuboot_ctx[component].fap = fap;
+
+    if (erase_staging_slot(component) != 0) {
+        mcuboot_ctx[component].fap = NULL;
         LOG_ERRFMT("TFM FWU: erasing flash failed.\r\n");
         return PSA_ERROR_GENERIC_ERROR;
     }
-
-    mcuboot_ctx[component].fap = fap;
 
     /* Reset the loaded_size. */
     mcuboot_ctx[component].loaded_size = 0;
@@ -150,6 +233,18 @@ psa_status_t fwu_bootloader_load_image(psa_fwu_component_t component,
     } else {
         return PSA_ERROR_BAD_STATE;
     }
+
+#ifdef FWU_ERASE_PROGRESSIVELY
+    if ((image_offset > fap->fa_size) || (block_size > fap->fa_size - image_offset)) {
+        return PSA_ERROR_INVALID_ARGUMENT;
+    }
+
+    if (erase_for_write(fap, &mcuboot_ctx[component].erased_size,
+                        image_offset + block_size) != 0) {
+        LOG_ERRFMT("TFM FWU: erasing flash failed.\r\n");
+        return PSA_ERROR_STORAGE_FAILURE;
+    }
+#endif
 
     if (flash_area_write(fap, image_offset, block, block_size) != 0) {
         LOG_ERRFMT("TFM FWU: write flash failed.\r\n");
@@ -497,7 +592,7 @@ psa_status_t fwu_bootloader_abort(psa_fwu_component_t component)
         return PSA_ERROR_INVALID_ARGUMENT;
     }
 
-    flash_area_erase(fap, 0, fap->fa_size);
+    (void)erase_staging_slot(component);
     flash_area_close(fap);
     mcuboot_ctx[component].fap = NULL;
     mcuboot_ctx[component].loaded_size = 0;
@@ -656,16 +751,13 @@ close_return:
 
 psa_status_t fwu_bootloader_clean_component(psa_fwu_component_t component)
 {
-    const struct flash_area *fap = NULL;
-
     if (component >= FWU_COMPONENT_NUMBER) {
         return PSA_ERROR_INVALID_ARGUMENT;
     }
 
     /* Check if the image is in a FWU process. */
     if (mcuboot_ctx[component].fap != NULL) {
-        fap = mcuboot_ctx[component].fap;
-        if (flash_area_erase(fap, 0, fap->fa_size) != 0) {
+        if (erase_staging_slot(component) != 0) {
             return PSA_ERROR_STORAGE_FAILURE;
         }
         mcuboot_ctx[component].fap = NULL;

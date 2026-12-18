@@ -279,6 +279,11 @@ Build configurations related to FWU partition
 - ``TFM_FWU_BUF_SIZE`` Size of the FWU internal data transfer buffer (defaults to
   TFM_CONFIG_FWU_MAX_WRITE_SIZE if not set).
 - ``FWU_STACK_SIZE`` The stack size of FWU Partition.
+- ``TFM_FWU_ERASE_PROGRESSIVELY`` With the MCUboot bootloader, ``psa_fwu_start()``, ``psa_fwu_clean()``
+  and ``psa_fwu_cancel()`` erase only the start of the staging slot and the ``BL2_TRAILER_SIZE`` bytes
+  of its trailer, and ``psa_fwu_write()`` erases the rest of the slot as the image arrives.
+  What the slot held beyond the new image, such as an image swapped out of the primary slot,
+  stays in the flash until it is overwritten. Default ``OFF``: the whole slot is erased.
 - ``FWU_DEVICE_CONFIG_FILE`` The device configuration file for FWU partition. The default value is
   the configuration file generated for MCUboot. The following macros should be defined in the
   configuration file:
