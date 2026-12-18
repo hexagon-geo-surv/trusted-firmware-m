@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2013-2018 Arm Limited
+ * SPDX-FileCopyrightText: Copyright The TrustedFirmware-M Contributors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -174,21 +175,6 @@ static bool is_write_aligned(struct arm_ospi_flash_dev_t *flash_dev,
 {
   return ((param % flash_dev->data->program_unit) != 0) ? (false) : (true);
 }
-/**
-  * \brief        Check if the parameter is aligned to page_unit.
-  * \param[in]    flash_dev  Flash device structure \ref arm_ospi_flash_dev_t
-  * \param[in]    param      Any number that can be checked against the
-  *                          program_unit, e.g. Flash memory address or
-  *                          data length in bytes.
-  * \return       Returns true if param is aligned to sector_unit, false
-  *               otherwise.
-  */
-static bool is_erase_aligned(struct arm_ospi_flash_dev_t *flash_dev,
-                             uint32_t param)
-{
-  return ((param % (flash_dev->data->sector_size)) != 0) ? (false) : (true);
-}
-
 
 static ARM_FLASH_INFO ARM_OSPI_FLASH0_DEV_DATA =
 {
@@ -409,18 +395,19 @@ static int32_t Ospi_Flash_ProgramData(uint32_t addr,
   return ARM_DRIVER_OK;
 }
 
-static int32_t Ospi_Flash_EraseSector(uint32_t addr)
+static int32_t Ospi_Flash_Erase(uint32_t addr, uint32_t size)
 {
   int32_t err;
 
   ARM_OSPI_FLASH0_STATUS.error = DRIVER_STATUS_NO_ERROR;
 
 #ifdef DEBUG_OSPI_FLASH_ACCESS
-  printf("erase ospi 0x%x\r\n", (addr + OSPI_FLASH_BASE_ADDRESS));
+  printf("erase ospi 0x%x n=%x\r\n", (addr + OSPI_FLASH_BASE_ADDRESS), size);
 #endif /* DEBUG_OSPI_FLASH_ACCESS */
-  if (!(is_range_valid(&ARM_OSPI_FLASH0_DEV, addr)) ||
-      !(is_erase_aligned(&ARM_OSPI_FLASH0_DEV, addr)) ||
-      !(is_erase_allow(&ARM_OSPI_FLASH0_DEV, addr)))
+  if (!(is_range_valid(&ARM_OSPI_FLASH0_DEV, addr + size - 1)) ||
+      ((addr % size) != 0) ||
+      !(is_erase_allow(&ARM_OSPI_FLASH0_DEV, addr)) ||
+      !(is_erase_allow(&ARM_OSPI_FLASH0_DEV, addr + size - 1)))
   {
 #ifdef DEBUG_OSPI_FLASH_ACCESS
     printf("erase ospi not allowed 0x%x\r\n", (addr + OSPI_FLASH_BASE_ADDRESS));
@@ -431,11 +418,11 @@ static int32_t Ospi_Flash_EraseSector(uint32_t addr)
 
   ARM_OSPI_FLASH0_STATUS.busy = DRIVER_STATUS_BUSY;
 
-  if (ARM_OSPI_FLASH0_DEV.data->sector_size == MX25LM51245G_SUBSECTOR_4K)
+  if (size == MX25LM51245G_SUBSECTOR_4K)
   {
     err = BSP_OSPI_NOR_Erase_Block(0, addr, MX25LM51245G_ERASE_4K);
   }
-  else if (ARM_OSPI_FLASH0_DEV.data->sector_size == MX25LM51245G_SECTOR_64K)
+  else if (size == MX25LM51245G_SECTOR_64K)
   {
     err = BSP_OSPI_NOR_Erase_Block(0, addr, MX25LM51245G_ERASE_64K);
   }
@@ -454,6 +441,11 @@ static int32_t Ospi_Flash_EraseSector(uint32_t addr)
     return ARM_DRIVER_ERROR;
   }
   return ARM_DRIVER_OK;
+}
+
+static int32_t Ospi_Flash_EraseSector(uint32_t addr)
+{
+  return Ospi_Flash_Erase(addr, ARM_OSPI_FLASH0_DEV.data->sector_size);
 }
 
 static int32_t Ospi_Flash_EraseChip(void)
@@ -485,6 +477,22 @@ ARM_DRIVER_FLASH TFM_Driver_OSPI_FLASH0 =
   Ospi_Flash_GetStatus,
   Ospi_Flash_GetInfo
 };
+
+int32_t flash_area_erase_block(const ARM_DRIVER_FLASH *drv, uint32_t addr,
+                               uint32_t len, uint32_t *erased_len)
+{
+  if ((drv == &TFM_Driver_OSPI_FLASH0) &&
+      (ARM_OSPI_FLASH0_DEV.data->sector_size < MX25LM51245G_SECTOR_64K) &&
+      ((addr % MX25LM51245G_SECTOR_64K) == 0) &&
+      (len >= MX25LM51245G_SECTOR_64K))
+  {
+    *erased_len = MX25LM51245G_SECTOR_64K;
+    return Ospi_Flash_Erase(addr, MX25LM51245G_SECTOR_64K);
+  }
+
+  *erased_len = drv->GetInfo()->sector_size;
+  return drv->EraseSector(addr);
+}
 
 /**
   * @brief This function configures the ospi flash in execution mode.

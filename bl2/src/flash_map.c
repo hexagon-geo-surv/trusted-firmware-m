@@ -7,6 +7,7 @@
 
 #include <stdbool.h>
 #include "target.h"
+#include "tfm_hal_device_header.h"
 #include "flash_map/flash_map.h"
 #include "flash_map_backend/flash_map_backend.h"
 #include "bootutil_priv.h"
@@ -381,6 +382,15 @@ int flash_area_write(const struct flash_area *area, uint32_t off,
     return 0;
 }
 
+__WEAK int32_t flash_area_erase_block(const ARM_DRIVER_FLASH *drv, uint32_t addr,
+                                      uint32_t len, uint32_t *erased_len)
+{
+    (void)len;
+
+    *erased_len = drv->GetInfo()->sector_size;
+    return drv->EraseSector(addr);
+}
+
 int flash_area_erase(const struct flash_area *area, uint32_t off, uint32_t len)
 {
     ARM_FLASH_INFO *flash_info;
@@ -398,12 +408,19 @@ int flash_area_erase(const struct flash_area *area, uint32_t off, uint32_t len)
     if (flash_info->sector_info == NULL) {
         /* Uniform sector layout */
         while (deleted_len < len) {
-            rc = DRV_FLASH_AREA(area)->EraseSector(area->fa_off + off);
+            uint32_t erased_len = flash_info->sector_size;
+
+            rc = flash_area_erase_block(DRV_FLASH_AREA(area), area->fa_off + off,
+                                        len - deleted_len, &erased_len);
             if (rc != 0) {
                 break;
             }
-            deleted_len += flash_info->sector_size;
-            off         += flash_info->sector_size;
+            if (erased_len == 0) {
+                rc = -1;
+                break;
+            }
+            deleted_len += erased_len;
+            off         += erased_len;
         }
     } else {
         /* Inhomogeneous sector layout, explicitly defined
